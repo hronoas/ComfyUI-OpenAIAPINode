@@ -189,8 +189,8 @@ def extract_bbox_from_string(content: str, bbox_field="bbox_2d", width: int = 0,
                     raise Exception("For ltrb bbox need image")
                 x = rebase_horizontal(bbox_2d[0])
                 y = rebase_vertical(bbox_2d[1])
-                w = rebase_horizontal(bbox_2d[2]) - x
-                h = rebase_vertical(bbox_2d[3]) - y
+                w = width - x - rebase_horizontal(bbox_2d[2])
+                h = height - y - rebase_vertical(bbox_2d[3])
             elif bbox_type=="yxyx":
                 x = rebase_horizontal(bbox_2d[1])
                 y = rebase_vertical(bbox_2d[0])

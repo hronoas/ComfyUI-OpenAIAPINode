@@ -1,61 +1,108 @@
-# OpenAI API Compatible
+# ComfyUI OpenAI API Compatible Node
 
-A simple node for hooking into any OpenAI-API based server via ComfyUI. Feed a prompt (and optionally images) to a local LLM and get a string back.
+A ComfyUI node for running inference through any OpenAI-compatible API server: OpenAI, vLLM, LM Studio, Ollama, llama.cpp server, or any endpoint that implements `/v1/chat/completions`.
 
 ## Features
 
-* prompt -> text response from any OpenAI-compatible server (llama.cpp, vLLM, Ooba, LM Studio, ...)
-* expandable image inputs (up to 8 slots, each accepts a single image or a batch), sent to the model as vision (downscaled to the configured megapixels)
-* optional JSON messages input/output - chain several OpenAI API node calls into one conversation
-* streaming by default: live output, cancel support, repeated pattern (loop) detection
-* optional bounding box extraction from the answer, scaled back to the original image size
-* optional /models/unload call after the answer to free VRAM on local servers
-* in-node text preview of the response (V3 UI)
-* model dropdown, auto-filled from the server `/models` endpoint (fetched via a local ComfyUI proxy route, no CORS needed)
-* `api_key` is set through an in-node button (password dialog, the key is never displayed) and stored in a hidden node field; leave the dialog input empty to clear it
-* `extra_params` - pass any extra JSON params straight into the API request (merged last, overrides node params)
+- Chat completion with system prompt and multi-turn dialog history
+- Vision: up to 8 expandable image inputs (`image0`...`image7`), each accepts a single image or a batch
+- Live stream of reasoning + response on the node while inference runs
+- Loop detection: stops early and returns what the model produced when it starts repeating a pattern
+- Retries on transient errors (HTTP 4xx/5xx are not retried)
+- Bounding box extraction from structured model answers
+- Model dropdown auto-filled from the server's `/models` endpoint
 
-## Chaining (multi-turn)
+## Installation
 
-Connect the `messages` output of one OpenAI API node to the `messages` input of the next. Each node appends the user prompt and the assistant answer to the conversation, so a chain of nodes keeps the full dialog context. Images sent by an upstream node stay in the history and are visible to the next nodes (their size is limited by the `megapixels` of the node that sent them); enable `strip_images` to remove them from the history before it is passed on; if the current node has an empty `system prompt`, the upstream system message is kept as is.
+1. Clone this repository into your `custom_nodes` folder:
 
-## Dependencies
+   ```
+   git clone https://github.com/hronoas/ComfyUI-OpenAIAPINode
+   ```
+2. Install the Python dependency:
 
-* `openai` - required for API calls. Note: this targets OpenAI-compatible **local** servers; the real OpenAI (chatgpt) servers are not supported.
-* A recent ComfyUI build with the V3 API (`comfy_api.latest`). Old ComfyUI versions will not load this node.
+   ```
+   pip install -r requirements.txt
+   ```
 
-## Installing
+   (`openai>=1.0`; PIL, numpy and requests ship with ComfyUI.)
+3. Restart ComfyUI. The node appears in the menu under `OpenAIAPI`.
 
-```
-git clone https://github.com/hronoas/ComfyUI-OpenAIAPINode
-```
-into your `custom_nodes` folder, then
-
-```
-pip install -r requirements.txt
-```
+Requires a recent ComfyUI with the new `comfy_api` node API.
 
 ## Usage
 
-1. Add the node (category `OpenAIAPI`) and set `base_url` to your LLM server, e.g. `http://127.0.0.1:5000/v1/`. If left empty, the `OPENAI_API_BASE` env var is used (falls back to `http://127.0.0.1:5000/v1/`).
-2. Click the `api_key` button and enter a key in the dialog. The openai client requires a non-empty key even for local servers that do not check it, so any value (e.g. `local`) works. Leave the input empty to clear it.
-3. The `model` dropdown fills itself from the server `/models` endpoint once `base_url` and `api_key` are set. If the server returns nothing, the field becomes a plain text input - type the model name by hand.
-4. Enter your prompt (adjust the `system prompt` and `stop_token` if your model needs them) and run.
+Set `base_url` and `api_key`, enter a `prompt`, choose a `model`, and queue the prompt.
 
-To send images, connect them to `image0`...`image7` (each slot accepts a single image or a batch). They are downscaled to `megapixels` and passed to the model as vision input.
+- **base_url** - root of the OpenAI-compatible API, for example `http://127.0.0.1:8000/v1/`. If left empty, the `OPENAI_API_BASE` environment variable is used, falling back to `http://127.0.0.1:5000/v1/`.
+- **api_key** - hidden field. Click the `api_key (empty)` button on the node to set or clear it in a dialog; the key is never displayed. Note that it is stored in saved workflows.
+- **model** - becomes a dropdown once the model list loads for the given `base_url`/`api_key`. If the list is empty or unreachable, the field falls back to plain text so you can type the name manually.
+- **stream** - on by default. Streaming lets ComfyUI stop the run immediately on cancel and enables loop detection.
+- **stream_display** - live reasoning + response shown on the node during inference (updated once per second).
 
-### Caching and the seed input
+### Multi-turn dialog
 
-The `seed` input does not influence the LLM itself; it only controls ComfyUI's node caching. Randomize it on each run to force a fresh LLM call; keep it fixed and ComfyUI will reuse the cached result until an input changes.
+Connect the `messages` output back to the `messages` input (of this node or another instance) to keep the conversation history. Enable `strip_images` to drop image payloads from the history on later turns, so only text is re-sent.
 
-### Running locally
+### Vision
 
-Running an LLM and Stable Diffusion on the same machine at the same time is going to be taxing - you will make your GPU cry. Consider loading the LLM into RAM (if you have enough) and running inference on CPU, or host the LLM on another computer and connect to it remotely.
+Connect images to `image0`, `image1`, and so on (up to `image7`). Each slot accepts a single image or a whole batch. All images are sent before the prompt text, in slot order. `megapixels` caps image size (default 1.0 MP); larger images are downscaled proportionally.
 
-## promptmaster-mistral7b
+### Bounding boxes
 
-I am working on a small 7B model on Hugging Face I have dubbed [promptmaster-mistral7b](https://huggingface.co/Electrofried/Promptmaster-mistral-7b), fine-tuned to output stable diffusion style prompts. It is very WIP: it 'works', but I would not call it 'good' yet, more refinement to come. Use it at your own discretion - it has a habit of adding random NSFW/NSFL combinations to your prompt.
+Enable `extract_bbox`. The node looks for JSON objects containing the `bbox_field` key (default `bbox_2d`) in the response, for example:
+
+```json
+[{"bbox_2d": [120, 80, 340, 420], "label": "car"}]
+```
+
+Coordinates are interpreted according to `bbox_type` and normalized to `[x, y, w, h]`. If the model reports boxes in a fixed reference space (for example 0..1000), set `bbox_rebase` to that size to scale the boxes to the actual image size. `bboxes` outputs the normalized coordinates; `data` outputs the full parsed objects as JSON.
+
+### Model unload
+
+`unload` calls the server's `/models/unload` endpoint with the model name after a successful run. Useful with local servers that share VRAM.
+
+## Inputs
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `prompt` | string | - | User prompt |
+| `system prompt` | string | `You are an AI helper. Help the user and complete the task.` | Replaces the first system message in the history, or is prepended if absent |
+| `max_tokens` | int | `-1` | `-1` leaves the value to the server |
+| `model` | string | `gpt-3.5-turbo` | Model name; auto-filled dropdown |
+| `base_url` | string | `http://127.0.0.1:5000/v1/` | API root; empty uses `$OPENAI_API_BASE` |
+| `api_key` | string (hidden) | - | Set via the button dialog; no environment fallback |
+| `seed` | int | `0` | Passed to the API and drives ComfyUI node caching: unchanged seed + inputs reuse the cached result. Randomize it per run to force a fresh LLM call |
+| `extra_params` | string (JSON) | - | Merged last into the request, so it overrides node params. Example: `{"repetition_penalty": 1.1}` |
+| `stop_token` | string | - | Comma-separated stop tokens, sent to the server as an array |
+| `megapixels` | float | `1.0` | Downscale images larger than this (0.01 to 100) |
+| `retry_count` | int | `1` | Extra attempts after the first one fails (0 to 10) |
+| `strip_images` | bool | `false` | Remove images from the `messages` output history |
+| `extract_bbox` | bool | `false` | Enable bounding box extraction |
+| `bbox_type` | combo | `xyxy` | Input coordinate format: `xyxy`, `yxyx`, `xywh`, `yxwh`, `ltrb` |
+| `bbox_field` | string | `bbox_2d` | JSON field name holding the box |
+| `bbox_rebase` | int | `0` | Scale boxes from this reference size to the image size |
+| `unload` | bool | `false` | Call `/models/unload` after the run |
+| `stream` | bool | `true` | Stream mode (loop detection, immediate stop on cancel) |
+| `stream_display` | string | - | Live stream shown on the node (UI only) |
+| `image0`...`image7` | image | - | Expandable slots; each accepts a single image or a batch |
+| `messages` | JSON | - | Previous dialog history |
+
+## Outputs
+
+| Name | Type | Description |
+|---|---|---|
+| `response` | string | Final assistant text |
+| `reasoning` | string | `reasoning_content` from reasoning models (empty otherwise) |
+| `messages` | JSON | Updated dialog history: system, user (with images), assistant |
+| `bboxes` | BBOX | Normalized `[x, y, w, h]` boxes |
+| `data` | string (JSON) | Full parsed bbox objects |
+
+## Requirements
+
+- Recent ComfyUI with the new `comfy_api` node API
+- `openai>=1.0` (see `requirements.txt`)
 
 ## License
 
-GPL-3.0, see [LICENSE.txt](LICENSE.txt).
+GPLv3, see `LICENSE.txt`.
